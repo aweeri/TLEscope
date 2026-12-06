@@ -5,6 +5,7 @@
 #include "ui/imgui_theme.h"
 #include "core/astro.h"
 #include "core/config.h"
+#include "core/location.h"
 #include "core/propagator.h"
 #include "core/theme.h"
 
@@ -45,6 +46,7 @@
 #define SIMSCAN_KEY_SKEW     "simscan.skew_deg"
 #define SIMSCAN_KEY_VIEW     "simscan.view"
 #define SIMSCAN_KEY_MARKERS  "simscan.markers"
+#define SIMSCAN_KEY_TARGET   "simscan.target_loc"
 #define SIMSCAN_KEY_SCAN_W   "simscan.scan_w" /* legacy read-only fallback */
 #define SIMSCAN_KEY_SHOT_RES   "simscan.shot_res"
 #define SIMSCAN_KEY_SWATH_KM   "simscan.swath_km"
@@ -89,6 +91,28 @@ static Vector3 RotAxis(const Vector3 &v, const Vector3 &k, float ang)
     float kdv = Vector3DotProduct(k, v);
     return Vector3Add(Vector3Add(Vector3Scale(v, c), Vector3Scale(kxv, s)),
                       Vector3Scale(k, kdv * (1.0f - c)));
+}
+
+/* ECI position of a ground target*/
+static Vector3 GroundTargetEci(float lat_deg, float lon_deg, double gmst_deg, float earth_offset)
+{
+    float latr = lat_deg * DEG2RAD;
+    float lon_eci = (lon_deg + (float)gmst_deg + earth_offset) * DEG2RAD;
+    return (Vector3){ EARTH_RADIUS_KM * cosf(latr) * cosf(lon_eci),
+                      EARTH_RADIUS_KM * sinf(latr),
+                      -EARTH_RADIUS_KM * cosf(latr) * sinf(lon_eci) };
+}
+
+/* unit boresight from the satellite toward a target (nadir if icky xd) */
+static Vector3 TargetBoresight(const Vector3 &P, float lat_deg, float lon_deg, double gmst_deg,
+                               float earth_offset)
+{
+    Vector3 M = GroundTargetEci(lat_deg, lon_deg, gmst_deg, earth_offset);
+    Vector3 w = Vector3Subtract(M, P);
+    float len = Vector3Length(w);
+    if (len < 1e-3f)
+        return Vector3Negate(Vector3Normalize(P));
+    return Vector3Scale(w, 1.0f / len);
 }
 
 /* orthonormal sensor frame around a boresight, rolled about the boresight */
@@ -302,6 +326,7 @@ static bool SimScanUnsupported(const Satellite *sat)
 /* camera basis + FOV for a single-shot, mirroring ComputeShot exactly */
 static void BuildShotCamera(const Satellite *sat, double t, float focal, int aspect,
                             int pointing, float off, float az, float roll,
+                            float tgt_lat, float tgt_lon, float earth_rot_offset,
                             Vector3 *P, Vector3 *boresight, Vector3 *right, Vector3 *up, float *thx, float *thy)
 {
     Vector3 V = {0};
@@ -323,6 +348,10 @@ static void BuildShotCamera(const Satellite *sat, double t, float focal, int asp
     if (pointing == 1)
     {
         *boresight = Vector3Negate(Vector3Normalize(calculate_sun_position(t)));
+    }
+    else if (pointing == 2)
+    {
+        *boresight = TargetBoresight(*P, tgt_lat, tgt_lon, epoch_to_gmst(t), earth_rot_offset);
     }
     else
     {
@@ -453,6 +482,7 @@ struct ShotCache
     uint32_t norad = 0;
     double aos = 0.0;
     float frac = -1.0f, focal = -1.0f, off = -1.0f, az = -1.0f, roll = -1.0f;
+    float tgt_lat = -999.0f, tgt_lon = -999.0f;
     int aspect = -1, pointing = -1;
     float map_w = 0.0f, map_h = 0.0f;
     Vector2 corner[4];
@@ -466,7 +496,7 @@ static ShotCache s_shot;
 
 static void ComputeShot(SatPass *pass, AppConfig *cfg, float map_w, float map_h,
                         float frac, int aspect, float focal, int pointing,
-                        float off, float az, float roll)
+                        float off, float az, float roll, float tgt_lat, float tgt_lon)
 {
     s_shot.valid = false;
     if (SimScanUnsupported(pass->sat))
@@ -481,6 +511,8 @@ static void ComputeShot(SatPass *pass, AppConfig *cfg, float map_w, float map_h,
     s_shot.off = off;
     s_shot.az = az;
     s_shot.roll = roll;
+    s_shot.tgt_lat = tgt_lat;
+    s_shot.tgt_lon = tgt_lon;
     s_shot.map_w = map_w;
     s_shot.map_h = map_h;
 
@@ -495,6 +527,11 @@ static void ComputeShot(SatPass *pass, AppConfig *cfg, float map_w, float map_h,
     if (pointing == 1)
     {
         boresight = Vector3Negate(Vector3Normalize(calculate_sun_position(t)));
+    }
+    else if (pointing == 2)
+    {
+        boresight = TargetBoresight(P, tgt_lat, tgt_lon, epoch_to_gmst(t),
+                                    cfg->earth_rotation_offset);
     }
     else
     {
@@ -618,6 +655,7 @@ struct ShotImageCache
     uint32_t norad = 0;
     double aos = 0.0, los = 0.0;
     float frac = -1.0f, focal = -1.0f, off = -1.0f, az = -1.0f, roll = -1.0f;
+    float tgt_lat = -999.0f, tgt_lon = -999.0f;
     int aspect = -1, pointing = -1;
     int res = 0;
     int W = 0, H = 0;
@@ -636,6 +674,7 @@ struct ShotLineCache
     uint32_t norad = 0;
     double aos = 0.0, los = 0.0;
     float frac = -1.0f, focal = -1.0f, off = -1.0f, az = -1.0f, roll = -1.0f;
+    float tgt_lat = -999.0f, tgt_lon = -999.0f;
     int aspect = -1, pointing = -1;
     LineRuns coast, border;
 };
@@ -654,6 +693,8 @@ static bool ComputeShotLines(ShotLineCache *lc, const ShotImageCache *c, float e
     lc->off = c->off;
     lc->az = c->az;
     lc->roll = c->roll;
+    lc->tgt_lat = c->tgt_lat;
+    lc->tgt_lon = c->tgt_lon;
     lc->aspect = c->aspect;
     lc->pointing = c->pointing;
     lc->coast.clear();
@@ -737,6 +778,7 @@ struct SimScanJob
     int   W = 0, H = 0;
     float frac = 0.0f; int aspect = 0; float focal = 0.0f; int pointing = 0;
     float off = 0.0f, az = 0.0f, roll = 0.0f; int shot_res = 0;
+    float tgt_lat = 0.0f, tgt_lon = 0.0f;   // ground target for pointing == 2
     bool  textured = false;
     float earth_rotation_offset = 0.0f;
     Color bg = { 0, 0, 0, 255 };
@@ -862,6 +904,7 @@ static uint64_t SimScanStripKey(uint32_t norad, double aos, double los, float ha
 
 static uint64_t SimScanShotKey(uint32_t norad, double aos, double los, float frac, int aspect,
                                float focal, int pointing, float off, float az, float roll,
+                               float tgt_lat, float tgt_lon,
                                int res, int W, int H, bool textured, const char *earth_path)
 {
     uint64_t h = 1469598103934665603ULL;
@@ -877,6 +920,8 @@ static uint64_t SimScanShotKey(uint32_t norad, double aos, double los, float fra
     h = SimScanHashBytes(h, &off, sizeof(off));
     h = SimScanHashBytes(h, &az, sizeof(az));
     h = SimScanHashBytes(h, &roll, sizeof(roll));
+    h = SimScanHashBytes(h, &tgt_lat, sizeof(tgt_lat));
+    h = SimScanHashBytes(h, &tgt_lon, sizeof(tgt_lon));
     h = SimScanHashBytes(h, &res, sizeof(res));
     h = SimScanHashBytes(h, &W, sizeof(W));
     h = SimScanHashBytes(h, &H, sizeof(H));
@@ -1064,6 +1109,8 @@ static bool ComputeShotJob(const SimScanJob *job, SimScanResult *res)
     c.off = job->off;
     c.az = job->az;
     c.roll = job->roll;
+    c.tgt_lat = job->tgt_lat;
+    c.tgt_lon = job->tgt_lon;
     c.res = job->shot_res;
     c.W = job->W;
     c.H = job->H;
@@ -1074,6 +1121,7 @@ static bool ComputeShotJob(const SimScanJob *job, SimScanResult *res)
     Vector3 P, boresight, right, up;
     float thx, thy;
     BuildShotCamera(&job->sat_copy, t, c.focal, c.aspect, c.pointing, c.off, c.az, c.roll,
+                    c.tgt_lat, c.tgt_lon, job->earth_rotation_offset,
                     &P, &boresight, &right, &up, &thx, &thy);
     c.P = P;
     c.boresight = boresight;
@@ -1911,7 +1959,8 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
     static float s_time_frac = 0.5f;
     static int s_aspect = 1;
     static float s_focal_mm = 50.0f;
-    static int s_pointing = 0;       /* 0 = manual, 1 = anti-sun */
+    static int s_pointing = 0;       /* 0 = manual, 1 = anti-sun, 2 = ground target */
+    static char s_target_name[64] = { 0 }; /* target location name (survives list reordering) */
     static float s_off_nadir = 15.0f;
     static float s_azimuth = 0.0f;
     static float s_roll_deg = 0.0f;
@@ -1936,6 +1985,10 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
         s_aspect = ToolSettingGetInt(cfg, SIMSCAN_KEY_ASPECT, 1);
         s_focal_mm = ToolSettingGetFloat(cfg, SIMSCAN_KEY_FOCAL, 50.0f);
         s_pointing = ToolSettingGetInt(cfg, SIMSCAN_KEY_POINTING, 0);
+        if (s_pointing < 0 || s_pointing > 2)
+            s_pointing = 0;
+        const char *tname = ToolSettingGetString(cfg, SIMSCAN_KEY_TARGET, "");
+        snprintf(s_target_name, sizeof(s_target_name), "%s", tname ? tname : "");
         s_off_nadir = ToolSettingGetFloat(cfg, SIMSCAN_KEY_OFFNADIR, 15.0f);
         s_azimuth = ToolSettingGetFloat(cfg, SIMSCAN_KEY_AZIMUTH, 0.0f);
         s_roll_deg = ToolSettingGetFloat(cfg, SIMSCAN_KEY_ROLL, 0.0f);
@@ -1975,6 +2028,15 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
             s_aspect = 1;
         s_loaded = true;
     }
+
+    /* target location for tgt pointing; by name, home fallback */
+    int target_loc = -1;
+    if (s_target_name[0])
+        target_loc = FindLocationByName(s_target_name);
+    if (target_loc < 0)
+        target_loc = GetHomeLocationIndex();
+    if (target_loc < 0 && location_count > 0)
+        target_loc = 0;
 
     /* derived FOV for the requested swath width (invalidated when geometry changes) */
     bool need_fov = !s_fov.valid || s_fov.norad != (pass->sat ? pass->sat->norad_id_num : 0u) ||
@@ -2132,6 +2194,12 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
             s_pointing = 1;
             ToolSettingSetInt(cfg, SIMSCAN_KEY_POINTING, s_pointing);
         }
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Target", s_pointing == 2))
+        {
+            s_pointing = 2;
+            ToolSettingSetInt(cfg, SIMSCAN_KEY_POINTING, s_pointing);
+        }
 
         if (s_pointing == 0)
         {
@@ -2144,6 +2212,39 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
             ImGui::SetNextItemWidth(cw);
             if (ImGui::SliderFloat("##azimuth", &s_azimuth, 0.0f, 360.0f, "%.1f°"))
                 ToolSettingSetFloat(cfg, SIMSCAN_KEY_AZIMUTH, s_azimuth);
+        }
+        else if (s_pointing == 2)
+        {
+            /* ground target picker */
+            ImGui::TextDisabled("Target location");
+            ImGui::SetNextItemWidth(cw);
+            const bool have_target = (target_loc >= 0 && target_loc < location_count);
+            const char *preview = have_target ? locations[target_loc].name : "(no locations)";
+            ImGui::BeginDisabled(location_count <= 0);
+            if (ImGui::BeginCombo("##simscan_target", preview))
+            {
+                for (int i = 0; i < location_count; i++)
+                {
+                    char label[96];
+                    snprintf(label, sizeof(label), "%s%s", locations[i].name,
+                             locations[i].is_home ? "  (home)" : "");
+                    const bool sel = (i == target_loc);
+                    if (ImGui::Selectable(label, sel))
+                    {
+                        snprintf(s_target_name, sizeof(s_target_name), "%s", locations[i].name);
+                        ToolSettingSetString(cfg, SIMSCAN_KEY_TARGET, s_target_name);
+                    }
+                    if (sel)
+                        ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+            if (have_target)
+                ImGui::TextDisabled("%.2f°, %.2f°", locations[target_loc].lat,
+                                    locations[target_loc].lon);
+            else
+                ImGui::TextDisabled("Add a location to use target pointing.");
         }
 
         ImGui::TextDisabled("Roll");
@@ -2161,6 +2262,17 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::SameLine();
+
+    /* re-resolve after the controls */
+    target_loc = s_target_name[0] ? FindLocationByName(s_target_name) : -1;
+    if (target_loc < 0)
+        target_loc = GetHomeLocationIndex();
+    if (target_loc < 0 && location_count > 0)
+        target_loc = 0;
+    const float tgt_lat = (target_loc >= 0 && target_loc < location_count)
+                              ? locations[target_loc].lat : 0.0f;
+    const float tgt_lon = (target_loc >= 0 && target_loc < location_count)
+                              ? locations[target_loc].lon : 0.0f;
 
     /* ---- preview pane ---- */
     ImGui::BeginChild("##simscan_preview", ImVec2(0.0f, 0.0f), false);
@@ -2258,10 +2370,11 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
                         s_shot.aspect != s_aspect || s_shot.focal != s_focal_mm ||
                         s_shot.pointing != s_pointing || s_shot.off != s_off_nadir ||
                         s_shot.az != s_azimuth || s_shot.roll != s_roll_deg ||
+                        s_shot.tgt_lat != tgt_lat || s_shot.tgt_lon != tgt_lon ||
                         s_shot.map_w != map_w || s_shot.map_h != map_h;
             if (need)
                 ComputeShot(pass, cfg, map_w, map_h, s_time_frac, s_aspect, s_focal_mm,
-                            s_pointing, s_off_nadir, s_azimuth, s_roll_deg);
+                            s_pointing, s_off_nadir, s_azimuth, s_roll_deg, tgt_lat, tgt_lon);
 
             const ImU32 fill = ColU32(g_theme.ui.accent, 0.30f);
             const ImU32 edge = ColU32(g_theme.ui.accent, 1.0f);
@@ -2520,6 +2633,7 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
                     s_shot_img.focal != s_focal_mm || s_shot_img.pointing != s_pointing ||
                     s_shot_img.off != s_off_nadir || s_shot_img.az != s_azimuth ||
                     s_shot_img.roll != s_roll_deg ||
+                    s_shot_img.tgt_lat != tgt_lat || s_shot_img.tgt_lon != tgt_lon ||
                     s_shot_img.res != s_shot_res ||
                     s_shot_img.W != W || s_shot_img.H != H ||
                     s_shot_img.textured != use_tex ||
@@ -2528,6 +2642,7 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
         uint64_t key = SimScanShotKey(pass->sat ? pass->sat->norad_id_num : 0u,
                                       pass->aos_epoch, pass->los_epoch, s_time_frac, s_aspect,
                                       s_focal_mm, s_pointing, s_off_nadir, s_azimuth, s_roll_deg,
+                                      tgt_lat, tgt_lon,
                                       s_shot_res, W, H, use_tex, earth_path);
         if (need && !ImGui::IsAnyItemActive() && key != s_sim_req_key)
         {
@@ -2545,6 +2660,8 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
             job.off = s_off_nadir;
             job.az = s_azimuth;
             job.roll = s_roll_deg;
+            job.tgt_lat = tgt_lat;
+            job.tgt_lon = tgt_lon;
             job.shot_res = s_shot_res;
             job.W = W;
             job.H = H;
