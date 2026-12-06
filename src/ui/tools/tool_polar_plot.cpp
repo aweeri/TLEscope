@@ -201,12 +201,13 @@ void DrawPanelPolarPlot(UIContext *ctx, AppConfig *cfg)
         /* max-elevation direction arrow */
         PlotDrawMaxElArrow(dl, center, radius, pass, 1.0f);
 
-        /* current-time position along the pass */
+        /* current-time position along the pass; true seconds, not packed units */
         double now = *ctx->current_epoch;
-        double span = pass->los_epoch - pass->aos_epoch;
-        if (span > 0.0 && now >= pass->aos_epoch && now <= pass->los_epoch)
+        double span = epoch_delta_seconds(pass->aos_epoch, pass->los_epoch);
+        double since_aos = epoch_delta_seconds(pass->aos_epoch, now);
+        if (span > 0.0 && since_aos >= 0.0 && since_aos <= span)
         {
-            double frac = (now - pass->aos_epoch) / span;
+            double frac = since_aos / span;
             int idx = (int)(frac * (pass->num_pts - 1));
             if (idx < 0) idx = 0;
             if (idx >= pass->num_pts) idx = pass->num_pts - 1;
@@ -340,7 +341,8 @@ void DrawPanelPolarPlot(UIContext *ctx, AppConfig *cfg)
         if (target >= 0.0)
         {
             *ctx->auto_warp_target = target;
-            *ctx->auto_warp_initial_diff = (target - *ctx->current_epoch) * 86400.0;
+            /* true seconds: packed subtraction is wrong across a year boundary */
+            *ctx->auto_warp_initial_diff = epoch_delta_seconds(*ctx->current_epoch, target);
             *ctx->is_auto_warping = true;
         }
     }

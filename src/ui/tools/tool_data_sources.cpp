@@ -614,38 +614,41 @@ void DrawPanelDataSources(UIContext *ctx, AppConfig *cfg)
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Add this Space-Track preset to the active selections list");
 
-            /* advanced: an arbitrary GP predicate, addable to the cart */
-            ImGui::SetNextItemWidth(avail_w * 0.65f);
-            ImGui::InputTextWithHint("##st_custom",
-                                     "predicate, e.g. decay_date/null-val/OBJECT_NAME/~GALILEO",
-                                     s_custom_query, sizeof(s_custom_query));
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Space-Track query filter, the part after class/gp/.\n"
-                                  "Examples: decay_date/null-val \xc2\xb7 OBJECT_NAME/~STARLINK \xc2\xb7 norad_cat_id/25544\n"
-                                  "Syntax and limits: space-track.org/documentation#/api");
-            ImGui::SameLine();
-            if (ImGui::Button(ICON_FA_PLUS "##add_st_custom"))
+            /* advanced mode: an arbitrary GP predicate, addable to the cart */
+            if (cfg->advanced_mode)
             {
-                if (s_custom_query[0] != '\0')
+                ImGui::SetNextItemWidth(avail_w * 0.65f);
+                ImGui::InputTextWithHint("##st_custom",
+                                         "predicate, e.g. decay_date/null-val/OBJECT_NAME/~GALILEO",
+                                         s_custom_query, sizeof(s_custom_query));
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Space-Track query filter, the part after class/gp/.\n"
+                                      "Examples: decay_date/null-val \xc2\xb7 OBJECT_NAME/~STARLINK \xc2\xb7 norad_cat_id/25544\n"
+                                      "Syntax and limits: space-track.org/documentation#/api");
+                ImGui::SameLine();
+                if (ImGui::Button(ICON_FA_PLUS "##add_st_custom"))
                 {
-                    char label[64];
-                    snprintf(label, sizeof(label), "Custom: %.40s", s_custom_query);
+                    if (s_custom_query[0] != '\0')
+                    {
+                        char label[64];
+                        snprintf(label, sizeof(label), "Custom: %.40s", s_custom_query);
 
-                    /* identifier carries a predicate hash: the cart dedupes on
-                       (type, identifier), so a bare "custom" would reject the
-                       second, different predicate */
-                    char ident[32];
-                    SpacetrackCustomIdentifier(s_custom_query, ident, sizeof(ident));
+                        /* identifier carries a predicate hash: the cart dedupes on
+                           (type, identifier), so a bare "custom" would reject the
+                           second, different predicate */
+                        char ident[32];
+                        SpacetrackCustomIdentifier(s_custom_query, ident, sizeof(ident));
 
-                    if (!DataSelectionAdd(SOURCE_SPACETRACK, label, ident,
-                                          s_custom_query, FORMAT_OMM_JSON))
-                        LOG_DEBUG("Space-Track custom query already in selection list");
-                    else
-                        LOG_INFO("Added Space-Track custom query");
+                        if (!DataSelectionAdd(SOURCE_SPACETRACK, label, ident,
+                                              s_custom_query, FORMAT_OMM_JSON))
+                            LOG_DEBUG("Space-Track custom query already in selection list");
+                        else
+                            LOG_INFO("Added Space-Track custom query");
+                    }
                 }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Add an arbitrary SPACE-TRACK GP predicate to the selections");
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Add an arbitrary SPACE-TRACK GP predicate to the selections");
 
         }
     }
@@ -898,8 +901,8 @@ void DrawPanelDataSources(UIContext *ctx, AppConfig *cfg)
         }
     }
 
-    /* Horizons Section (JPL Horizons VECTORS ephemerides) */
-    if (ImGui::CollapsingHeader("Horizons"))
+    /* Horizons Section (JPL Horizons VECTORS ephemerides) - advanced mode only */
+    if (cfg->advanced_mode && ImGui::CollapsingHeader("Horizons"))
     {
         ImGui::TextColored(ThemeColor(g_theme.ui.text_dim),
                            ICON_FA_SATELLITE " JPL Horizons VECTORS");

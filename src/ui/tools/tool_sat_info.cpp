@@ -506,10 +506,11 @@ void DrawPanelSatInfo(UIContext *ctx, AppConfig *cfg)
         ImGui::PopID();
     }
 
-    /* -- Advanced Orbital Data -------------------------------------------- */
-    ImGui::Separator();
+    /* -- Advanced Orbital Data (advanced mode only) ----------------------- */
+    if (cfg->advanced_mode)
+        ImGui::Separator();
     ImGui::PushID("sat_adv");
-    if (ImGui::CollapsingHeader(ICON_FA_GEAR " Advanced Orbital Data"))
+    if (cfg->advanced_mode && ImGui::CollapsingHeader(ICON_FA_GEAR " Advanced Orbital Data"))
     {
         ImGui::Text("%s Orbital Elements", ICON_FA_SATELLITE);
         if (is_ephem)

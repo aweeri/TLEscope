@@ -102,10 +102,10 @@ static void TransitToggleMark(const SatPass *p)
 /** compact ETA string: time until AOS (future) or time remaining (ongoing) */
 static void TransitEtaString(double now, const SatPass *p, char *out, size_t out_sz)
 {
-    double span = p->los_epoch - p->aos_epoch;
+    /* true seconds so a New Year pass does not show a ~635 day countdown */
+    double span = epoch_delta_seconds(p->aos_epoch, p->los_epoch);
     bool ongoing = (span > 0.0 && now >= p->aos_epoch && now <= p->los_epoch);
-    double eta_s = ongoing ? (p->los_epoch - now) * 86400.0
-                           : (p->aos_epoch - now) * 86400.0;
+    double eta_s = epoch_delta_seconds(now, ongoing ? p->los_epoch : p->aos_epoch);
     if (eta_s < 0.0) eta_s = 0.0;
     int eta_h = (int)(eta_s / 3600.0);
     int eta_m = (int)((eta_s - eta_h * 3600.0) / 60.0);
@@ -263,7 +263,8 @@ static void TransitJumpToAos(UIContext *ctx)
     if (target >= 0.0)
     {
         *ctx->auto_warp_target = target;
-        *ctx->auto_warp_initial_diff = (target - *ctx->current_epoch) * 86400.0;
+        /* true seconds: packed subtraction is wrong across a year boundary */
+        *ctx->auto_warp_initial_diff = epoch_delta_seconds(*ctx->current_epoch, target);
         *ctx->is_auto_warping = true;
     }
 }
@@ -535,7 +536,7 @@ void DrawSceneTransit(SceneContext *sctx, AppConfig *cfg)
         Vector2 pts[TRANSIT_LINE_SAMPLES + 1];
         for (int i = 0; i <= TRANSIT_LINE_SAMPLES; i++)
         {
-            double t = aos_epoch + (los_epoch - aos_epoch) * ((double)i / TRANSIT_LINE_SAMPLES);
+            double t = epoch_lerp(aos_epoch, los_epoch, (double)i / TRANSIT_LINE_SAMPLES);
             Vector3 p = pos_at(t);
             /* per-sample GMST */
             double gmst_t = epoch_to_gmst(t);
@@ -568,7 +569,7 @@ void DrawSceneTransit(SceneContext *sctx, AppConfig *cfg)
         Vector3 prev = pos_at(aos_epoch);
         for (int i = 1; i <= TRANSIT_LINE_SAMPLES; i++)
         {
-            double t = aos_epoch + (los_epoch - aos_epoch) * ((double)i / TRANSIT_LINE_SAMPLES);
+            double t = epoch_lerp(aos_epoch, los_epoch, (double)i / TRANSIT_LINE_SAMPLES);
             Vector3 cur = pos_at(t);
             if (!IsOrbitSegmentOccluded(sctx->camera3d->position, prev, cur, EARTH_RADIUS_KM / DRAW_SCALE))
                 DrawLine3D(prev, cur, g_theme.ui.accent);
@@ -759,10 +760,10 @@ void DrawPanelTransit(UIContext *ctx, AppConfig *cfg)
 
                 char eta_str[32];
                 TransitEtaString(*ctx->current_epoch, p, eta_str, sizeof(eta_str));
-                double span = p->los_epoch - p->aos_epoch;
+                double span = epoch_delta_seconds(p->aos_epoch, p->los_epoch);
                 bool ongoing = (span > 0.0 && *ctx->current_epoch >= p->aos_epoch &&
                                 *ctx->current_epoch <= p->los_epoch);
-                double dur_s = span * 86400.0;
+                double dur_s = span;
                 int dur_m = (int)(dur_s / 60.0);
                 int dur_sec = (int)(dur_s - dur_m * 60.0);
                 char line3[160];
@@ -988,7 +989,7 @@ static void DrawTransitOverviewList(UIContext *ctx, AppConfig *cfg)
             snprintf(line3, sizeof(line3), "LOS %s", los_str);
             dl->AddText(ImVec2(tx, ty + step * 2.0f), IM_COL32(dim.r, dim.g, dim.b, 220), line3);
 
-            double dur_s = (p->los_epoch - p->aos_epoch) * 86400.0;
+            double dur_s = epoch_delta_seconds(p->aos_epoch, p->los_epoch);
             int dur_m = (int)(dur_s / 60.0);
             int dur_sec = (int)(dur_s - dur_m * 60.0);
             char eta_str[32];
@@ -1034,10 +1035,11 @@ static void DrawTransitOverviewList(UIContext *ctx, AppConfig *cfg)
         if (now_x >= tx + name_sz.x + UIPx(12.0f))
             dl->AddText(ImVec2(now_x, ty), IM_COL32(dim.r, dim.g, dim.b, 200), line6);
 
-        double span = p->los_epoch - p->aos_epoch;
-        if (deep || (span > 0.0 && now >= p->aos_epoch && now <= p->los_epoch))
+        double span = epoch_delta_seconds(p->aos_epoch, p->los_epoch);
+        double since_aos = epoch_delta_seconds(p->aos_epoch, now);
+        if (deep || (span > 0.0 && since_aos >= 0.0 && since_aos <= span))
         {
-            float progress = deep ? 1.0f : (float)((now - p->aos_epoch) / span);
+            float progress = deep ? 1.0f : (float)(since_aos / span);
             float bar_h = UIPx(4.0f);
             ImVec2 bar0 = ImVec2(tx, row_start.y + row_h - bar_h - UIPx(6.0f));
             float bar_right = content_right - UIPx(6.0f) + shift;
@@ -1121,7 +1123,7 @@ static void DrawTransitPolarTab(UIContext *ctx, AppConfig *cfg)
             float best_d2 = 1e18f;
             ImVec2 best_pt = ImVec2(0.0f, 0.0f);
             double best_az = 0.0, best_el = 0.0, best_epoch = 0.0;
-            double span = pass->los_epoch - pass->aos_epoch;
+            double span = epoch_delta_seconds(pass->aos_epoch, pass->los_epoch);
 
             for (int k = 0; k + 1 < pass->num_pts; k++)
             {
@@ -1147,8 +1149,8 @@ static void DrawTransitPolarTab(UIContext *ctx, AppConfig *cfg)
                     best_pt = cp;
                     best_az = a0 + (a1 - a0) * t;
                     best_el = e0 + (e1 - e0) * t;
-                    best_epoch = pass->aos_epoch +
-                                 (double)(k + t) / (double)(pass->num_pts - 1) * span;
+                    best_epoch = epoch_add_seconds(pass->aos_epoch,
+                                                   (double)(k + t) / (double)(pass->num_pts - 1) * span);
                     found = true;
                 }
             }
@@ -1198,7 +1200,7 @@ static bool TransitDopplerHover(void *user, float x_frac, float y_a, float y_b,
     (void)y_b;
     TransitChartHover *c = (TransitChartHover *)user;
     char tm[64];
-    epoch_to_time_str(c->aos_epoch + (double)x_frac * (c->los_epoch - c->aos_epoch), tm);
+    epoch_to_time_str(epoch_lerp(c->aos_epoch, c->los_epoch, (double)x_frac), tm);
     double abs_hz = c->base_freq_hz + (double)y_a * c->scale;
     snprintf(buf, buf_n, "%s   offset %+.2f %s   %.6f MHz", tm, y_a, c->unit, abs_hz / 1e6);
     return true;
@@ -1208,7 +1210,7 @@ static bool TransitElevAzHover(void *user, float x_frac, float y_a, float y_b,
                                char *buf, int buf_n)
 {
     TransitChartHover *c = (TransitChartHover *)user;
-    double epoch = c->aos_epoch + (double)x_frac * (c->los_epoch - c->aos_epoch);
+    double epoch = epoch_lerp(c->aos_epoch, c->los_epoch, (double)x_frac);
     char tm[64];
     epoch_to_time_str(epoch, tm);
     if (c->sat && c->home)
@@ -1286,10 +1288,10 @@ static void DrawTransitDopplerTab(UIContext *ctx, AppConfig *cfg)
 
     /* current-time marker: normalized position within the AOS..LOS window */
     float marker = -1.0f;
-    double span = pass->los_epoch - pass->aos_epoch;
+    double span = epoch_delta_seconds(pass->aos_epoch, pass->los_epoch);
     if (span > 0.0)
     {
-        double f = (*ctx->current_epoch - pass->aos_epoch) / span;
+        double f = epoch_delta_seconds(pass->aos_epoch, *ctx->current_epoch) / span;
         if (f < 0.0) f = 0.0;
         if (f > 1.0) f = 1.0;
         marker = (float)f;
@@ -1660,14 +1662,14 @@ static void DrawTransitRotatorTab(UIContext *ctx, AppConfig *cfg)
         else if (active_item->state == RQ_AWAITING)
         {
             char cd[32];
-            TransitRotatorCountdown((active_item->aos - now) * 86400.0, cd, sizeof(cd));
+            TransitRotatorCountdown(epoch_delta_seconds(now, active_item->aos), cd, sizeof(cd));
             snprintf(b_title, sizeof(b_title), "%s  %s (%s)", ICON_FA_CLOCK, b_word, cd);
             snprintf(b_detail, sizeof(b_detail), "Next up: %s  #%u", act_name, (unsigned)active_item->norad);
         }
         else if (active_item->state == RQ_AWAITING_AOS)
         {
             char cd[32];
-            TransitRotatorCountdown((active_item->aos - now) * 86400.0, cd, sizeof(cd));
+            TransitRotatorCountdown(epoch_delta_seconds(now, active_item->aos), cd, sizeof(cd));
             snprintf(b_title, sizeof(b_title), "%s  %s (%s)", ICON_FA_SATELLITE_DISH, b_word, cd);
             if (have_err)
             {
@@ -1710,7 +1712,7 @@ static void DrawTransitRotatorTab(UIContext *ctx, AppConfig *cfg)
         if (nextp)
         {
             char cd[32];
-            TransitRotatorCountdown((nextp->aos - now) * 86400.0, cd, sizeof(cd));
+            TransitRotatorCountdown(epoch_delta_seconds(now, nextp->aos), cd, sizeof(cd));
             char nm[96];
             TransitRotatorSatName(nextp->norad, nm, sizeof(nm));
             snprintf(b_title, sizeof(b_title), "%s  %s (%s)", ICON_FA_CLOCK, b_word, cd);

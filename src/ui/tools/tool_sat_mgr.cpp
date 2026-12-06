@@ -70,7 +70,8 @@ static void SatMgrEphemSelectWarp(UIContext *ctx, Satellite *sat)
     // a window can be years away, so exempt this jump from MAX_TIME_MULTIPLIER
     const double target = get_epoch_from_unix(m->t0_unix);
     *ctx->auto_warp_target = target;
-    *ctx->auto_warp_initial_diff = (target - now) * 86400.0;
+    /* true seconds: packed subtraction is wrong across a year boundary */
+    *ctx->auto_warp_initial_diff = epoch_delta_seconds(now, target);
     if (ctx->auto_warp_unbounded)
         *ctx->auto_warp_unbounded = true;
     *ctx->is_auto_warping = true;

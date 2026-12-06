@@ -263,7 +263,8 @@ void LoadAppConfig(const char *filename, AppConfig *config)
     config->show_country_borders = true;  
     config->show_coast_lines = true;   
     config->show_tutorial = false;
-    config->hint_vsync = true;       
+    config->advanced_mode = false;
+    config->hint_vsync = true;
     config->use_local_time = true;
     config->night_mode = false;
     config->discord_rpc_enabled = true;
@@ -461,6 +462,7 @@ void LoadAppConfig(const char *filename, AppConfig *config)
                     config->show_markers = get_bool("show_markers", config->show_markers);
                     config->show_statistics = get_bool("show_statistics", config->show_statistics);
                     config->show_support_button = get_bool("show_support_button", config->show_support_button);
+                    config->advanced_mode = get_bool("advanced_mode", config->advanced_mode);
                     config->limit_map_zoomout = get_bool("limit_map_zoomout", config->limit_map_zoomout);
                     config->force_sat_dots = get_bool("force_sat_dots", config->force_sat_dots);
                     config->sat_icon_scale = get_float("sat_icon_scale", config->sat_icon_scale);
@@ -940,6 +942,7 @@ void LoadAppConfig(const char *filename, AppConfig *config)
         config->orbits_to_draw = 3.00;
         config->show_statistics = false;
         config->show_support_button = true;
+        config->advanced_mode = false;
         config->limit_map_zoomout = true;
         config->force_sat_dots = false;
         config->sat_icon_scale = 1.0f;
@@ -1003,6 +1006,7 @@ void SaveAppConfig(const char *filename, AppConfig *config)
     root["show_markers"] = config->show_markers;
     root["show_statistics"] = config->show_statistics;
     root["show_support_button"] = config->show_support_button;
+    root["advanced_mode"] = config->advanced_mode;
     root["limit_map_zoomout"] = config->limit_map_zoomout;
     root["force_sat_dots"] = config->force_sat_dots;
     root["sat_icon_scale"] = config->sat_icon_scale;

@@ -388,13 +388,14 @@ static void ComputeSwath(SatPass *pass, AppConfig *cfg, float map_w, float map_h
 
     const int N = 200;
     const float half = half_rad;
-    const double span = pass->los_epoch - pass->aos_epoch;
+    /* true seconds; packed subtraction breaks across New Year */
+    const double span = epoch_delta_seconds(pass->aos_epoch, pass->los_epoch);
 
     bool have_prev = false;
     float prev_lx = 0.0f;
     for (int i = 0; i < N; i++)
     {
-        double t = pass->aos_epoch + span * (double)i / (double)(N - 1);
+        double t = epoch_add_seconds(pass->aos_epoch, span * (double)i / (double)(N - 1));
         Vector3 P, V;
         sat_prop_state(pass->sat, get_unix_from_epoch(t), &P, &V);
         Vector3 nadir = Vector3Negate(Vector3Normalize(P));
@@ -483,7 +484,7 @@ static void ComputeShot(SatPass *pass, AppConfig *cfg, float map_w, float map_h,
     s_shot.map_w = map_w;
     s_shot.map_h = map_h;
 
-    double t = pass->aos_epoch + (double)frac * (pass->los_epoch - pass->aos_epoch);
+    double t = epoch_lerp(pass->aos_epoch, pass->los_epoch, (double)frac);
     Vector3 P, V;
     sat_prop_state(pass->sat, get_unix_from_epoch(t), &P, &V);
     Vector3 nadir = Vector3Negate(Vector3Normalize(P));
@@ -1069,7 +1070,7 @@ static bool ComputeShotJob(const SimScanJob *job, SimScanResult *res)
     c.textured = job->textured;
     snprintf(c.earth_path, sizeof(c.earth_path), "%s", job->earth_path);
 
-    double t = job->aos + (double)c.frac * (job->los - job->aos);
+    double t = epoch_lerp(job->aos, job->los, (double)c.frac);
     Vector3 P, boresight, right, up;
     float thx, thy;
     BuildShotCamera(&job->sat_copy, t, c.focal, c.aspect, c.pointing, c.off, c.az, c.roll,
@@ -1154,7 +1155,7 @@ static void ComputeSwathFov(const SatPass *pass, float swath_km, SwathFov *out)
     out->aos = pass->aos_epoch;
     out->los = pass->los_epoch;
     out->km = swath_km;
-    double t_mid = pass->aos_epoch + 0.5 * (pass->los_epoch - pass->aos_epoch);
+    double t_mid = epoch_lerp(pass->aos_epoch, pass->los_epoch, 0.5);
     Vector3 P, V;
     sat_prop_state(pass->sat, get_unix_from_epoch(t_mid), &P, &V);
     Vector3 nadir = Vector3Negate(Vector3Normalize(P));
@@ -1209,7 +1210,7 @@ static void ComputeStripDims(const Satellite *sat, double aos, double los,
     bool have_prev = false;
     for (int i = 0; i < N; i++)
     {
-        double t = aos + (los - aos) * (double)i / (double)(N - 1);
+        double t = epoch_lerp(aos, los, (double)i / (double)(N - 1));
         Vector3 Pi, Vi;
         sat_prop_state(sat, get_unix_from_epoch(t), &Pi, &Vi);
         Vector3 sub = Vector3Scale(Vector3Normalize(Pi), EARTH_RADIUS_KM);
@@ -1268,7 +1269,7 @@ static bool BuildGeoAngles(const Satellite *sat, double aos, double los, float h
         return false; /* no SGP4 geometry for ephem missions */
     }
     const int M = 512;
-    double t_mid = aos + 0.5 * (los - aos);
+    double t_mid = epoch_lerp(aos, los, 0.5);
     Vector3 P, V;
     sat_prop_state(sat, get_unix_from_epoch(t_mid), &P, &V);
     Vector3 nadir = Vector3Negate(Vector3Normalize(P));
@@ -1541,7 +1542,7 @@ static bool ComputeStripJob(const SimScanJob *job, SimScanResult *res)
     {
         if ((r & 15) == 0 && (job->gen != s_sim_gen.load() || s_sim_shutdown.load()))
             return false;
-        double t = job->aos + (double)r / (double)(H - 1) * (job->los - job->aos);
+        double t = epoch_lerp(job->aos, job->los, (double)r / (double)(H - 1));
         Vector3 P, V;
         sat_prop_state(&job->sat_copy, get_unix_from_epoch(t), &P, &V);
         RowSat &rs = c.rows[r];
@@ -1688,7 +1689,7 @@ static void DrawScanMarkersImg(ImDrawList *dl, const ImVec2 &p0, float W, float 
             markers.push_back({ locations[i].lat, locations[i].lon, locations[i].name,
                                 locations[i].is_home ? 1 : 0 });
 
-        double t_sub = pass->aos_epoch + 0.5 * (pass->los_epoch - pass->aos_epoch);
+        double t_sub = epoch_lerp(pass->aos_epoch, pass->los_epoch, 0.5);
         Vector3 Psub, Vsub;
         sat_prop_state(pass->sat, get_unix_from_epoch(t_sub), &Psub, &Vsub);
         Vector3 sub = Vector3Scale(Vector3Normalize(Psub), EARTH_RADIUS_KM);
@@ -1956,7 +1957,7 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
             km = 300.0f; /* estimate from the legacy swath-angle key */
             if (s_swath_deg > 0.0f && !SimScanUnsupported(pass->sat))
             {
-                double t_mid = pass->aos_epoch + 0.5 * (pass->los_epoch - pass->aos_epoch);
+                double t_mid = epoch_lerp(pass->aos_epoch, pass->los_epoch, 0.5);
                 Vector3 P, V;
                 sat_prop_state(pass->sat, get_unix_from_epoch(t_mid), &P, &V);
                 Vector3 nadir = Vector3Negate(Vector3Normalize(P));
@@ -2092,8 +2093,9 @@ void DrawTransitSimulateScanTab(UIContext *ctx, AppConfig *cfg)
         if (ImGui::SliderFloat("##frac", &s_time_frac, 0.0f, 1.0f, ""))
             ToolSettingSetFloat(cfg, SIMSCAN_KEY_FRAC, s_time_frac);
 
-        double span = pass->los_epoch - pass->aos_epoch;
-        double cap_epoch = pass->aos_epoch + (double)s_time_frac * span;
+        /* span in true seconds so FmtDuration and the capture timestamp are sane */
+        double span = epoch_delta_seconds(pass->aos_epoch, pass->los_epoch);
+        double cap_epoch = epoch_add_seconds(pass->aos_epoch, (double)s_time_frac * span);
         char t_str[32], el_str[32], tot_str[32];
         epoch_to_time_str(cap_epoch, t_str);
         FmtDuration((double)s_time_frac * span, el_str, sizeof(el_str));

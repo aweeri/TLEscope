@@ -148,43 +148,14 @@ double normalize_epoch(double epoch)
 /** converts normalized epoch format to unix time for sgp4 math */
 double get_unix_from_epoch(double epoch)
 {
-    epoch = normalize_epoch(epoch);
-    int year = (int)(epoch / 1000.0);
-    double day = fmod(epoch, 1000.0);
-
-    /* pure math unix conversion, avoids OS timegm() quantization issues */
-    int y = year - 1;
-    int leaps_to_year = (y / 4) - (y / 100) + (y / 400);
-    int leaps_to_1970 = (1969 / 4) - (1969 / 100) + (1969 / 400);
-    int leaps = leaps_to_year - leaps_to_1970;
-
-    double unix_days = (year - 1970) * 365.0 + leaps + (day - 1.0);
-    return unix_days * 86400.0;
+    /* pure math conversion (leap-aware, no timegm() quantization); see epoch_math.h */
+    return epoch_math_epoch_to_unix(epoch);
 }
 
 /** inverse of get_unix_from_epoch(): unix seconds -> year*1000 + fractional day-of-year */
 double get_epoch_from_unix(double t_unix)
 {
-    /* rough year estimate, then correct against the exact year boundaries */
-    int year = 1970 + (int)floor((t_unix / 86400.0) / 365.2425);
-    for (int iter = 0; iter < 8; iter++)
-    {
-        double jan1 = get_unix_from_epoch((double)year * 1000.0 + 1.0);
-        double next_jan1 = get_unix_from_epoch((double)(year + 1) * 1000.0 + 1.0);
-        if (t_unix < jan1)
-        {
-            year--;
-            continue;
-        }
-        if (t_unix >= next_jan1)
-        {
-            year++;
-            continue;
-        }
-        return (double)year * 1000.0 + (t_unix - jan1) / 86400.0 + 1.0;
-    }
-    double jan1 = get_unix_from_epoch((double)year * 1000.0 + 1.0);
-    return (double)year * 1000.0 + (t_unix - jan1) / 86400.0 + 1.0;
+    return epoch_math_unix_to_epoch(t_unix);
 }
 
 /** sidereal time keeps the earth spinning under the satellites; without this everything is static */
@@ -911,14 +882,15 @@ static void CalculatePassesForSat(Satellite *current_sat, double start_epoch, do
                         t_low = t_mid;
                 }
 
-                current_pass.aos_epoch = t_high;
+                /* `t` runs in an extended packed coordinate; store canonical epochs */
+                current_pass.aos_epoch = get_epoch_from_unix(get_unix_from_epoch(t_high));
                 current_pass.max_el = el;
-                current_pass.max_el_epoch = t;
+                current_pass.max_el_epoch = get_epoch_from_unix(t_unix);
             }
             if (el > current_pass.max_el)
             {
                 current_pass.max_el = el;
-                current_pass.max_el_epoch = t;
+                current_pass.max_el_epoch = get_epoch_from_unix(t_unix);
             }
         }
         else
@@ -942,16 +914,19 @@ static void CalculatePassesForSat(Satellite *current_sat, double start_epoch, do
                         t_low = t_mid;
                 }
 
-                current_pass.los_epoch = t_low;
+                /* canonical packed epoch; `t_low` is still in the search coordinate */
+                current_pass.los_epoch = get_epoch_from_unix(get_unix_from_epoch(t_low));
 
                 current_pass.num_pts = 0;
-                double step = (current_pass.los_epoch - current_pass.aos_epoch) / 399.0;
-                if (step > 0)
+                /* sample in linear time: packed subtraction breaks across New Year */
+                double span_sec = epoch_delta_seconds(current_pass.aos_epoch, current_pass.los_epoch);
+                double step_sec = span_sec / 399.0;
+                if (step_sec > 0)
                 {
                     current_pass.max_el = -90.0f; /* reset to find true max during high-res pass */
                     for (int k = 0; k < 400; k++)
                     {
-                        double pt = current_pass.aos_epoch + k * step;
+                        double pt = epoch_add_seconds(current_pass.aos_epoch, k * step_sec);
                         double pt_unix = get_unix_from_epoch(pt);
                         double p_gmst = epoch_to_gmst(pt);
                         double p_az, p_el;
@@ -976,15 +951,17 @@ static void CalculatePassesForSat(Satellite *current_sat, double start_epoch, do
 
     if (in_pass && num_passes < MAX_PASSES)
     {
-        current_pass.los_epoch = t;
+        /* `t` is one coarse step past the last sample; normalize before storing */
+        current_pass.los_epoch = get_epoch_from_unix(get_unix_from_epoch(t));
         current_pass.num_pts = 0;
-        double step = (current_pass.los_epoch - current_pass.aos_epoch) / 399.0;
-        if (step > 0)
+        double span_sec = epoch_delta_seconds(current_pass.aos_epoch, current_pass.los_epoch);
+        double step_sec = span_sec / 399.0;
+        if (step_sec > 0)
         {
             current_pass.max_el = -90.0f;
             for (int k = 0; k < 400; k++)
             {
-                double pt = current_pass.aos_epoch + k * step;
+                double pt = epoch_add_seconds(current_pass.aos_epoch, k * step_sec);
                 double pt_unix = get_unix_from_epoch(pt);
                 double p_gmst = epoch_to_gmst(pt);
                 double p_az, p_el;

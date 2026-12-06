@@ -4,6 +4,7 @@
 // Orbital mechanics, pass prediction and coordinate transforms.
 
 #include "types.h"
+#include "epoch_math.h"
 #include "data/ephem.h"
 
 #define MAX_PASSES 1000

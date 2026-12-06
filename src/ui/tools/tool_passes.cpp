@@ -85,11 +85,11 @@ void DrawPanelPasses(UIContext *ctx, AppConfig *cfg)
         char aos_str[64];
         epoch_to_time_str(p->aos_epoch, aos_str);
 
-        /* ETA counter: time until AOS for future passes, time remaining for ongoing passes */
-        double span = p->los_epoch - p->aos_epoch;
+        /* ETA counter: time until AOS (future) or time remaining (ongoing); true seconds
+           so a New Year pass does not read as ~635 days */
+        double span = epoch_delta_seconds(p->aos_epoch, p->los_epoch);
         bool ongoing = (span > 0.0 && now >= p->aos_epoch && now <= p->los_epoch);
-        double eta_s = ongoing ? (p->los_epoch - now) * 86400.0
-                               : (p->aos_epoch - now) * 86400.0;
+        double eta_s = epoch_delta_seconds(now, ongoing ? p->los_epoch : p->aos_epoch);
         if (eta_s < 0.0) eta_s = 0.0;
         int eta_h = (int)(eta_s / 3600.0);
         int eta_m = (int)((eta_s - eta_h * 3600.0) / 60.0);
@@ -134,7 +134,7 @@ void DrawPanelPasses(UIContext *ctx, AppConfig *cfg)
         /* ---- 2.3: thin progress bar, only while the pass is ongoing ---- */
         if (ongoing)
         {
-            double progress = (now - p->aos_epoch) / span;
+            double progress = epoch_delta_seconds(p->aos_epoch, now) / span;
             progress = fmax(0.0, fmin(1.0, progress));
 
             ImVec2 bar_sz = ImVec2(avail_w, 3.0f);

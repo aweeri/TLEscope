@@ -111,11 +111,12 @@ void PlotDrawPolarTrack(ImDrawList *dl, ImVec2 center, float radius,
     /* max-elevation direction arrow */
     PlotDrawMaxElArrow(dl, center, radius, pass, UIPx(1.0f) * arrow_scale);
 
-    /* current-time position along the pass */
-    double span = pass->los_epoch - pass->aos_epoch;
-    if (span > 0.0 && now_epoch >= pass->aos_epoch && now_epoch <= pass->los_epoch)
+    /* current-time position along the pass; true seconds, not packed units */
+    double span = epoch_delta_seconds(pass->aos_epoch, pass->los_epoch);
+    double since_aos = epoch_delta_seconds(pass->aos_epoch, now_epoch);
+    if (span > 0.0 && since_aos >= 0.0 && since_aos <= span)
     {
-        double frac = (now_epoch - pass->aos_epoch) / span;
+        double frac = since_aos / span;
         int idx = (int)(frac * (pass->num_pts - 1));
         if (idx < 0) idx = 0;
         if (idx >= pass->num_pts) idx = pass->num_pts - 1;
@@ -640,10 +641,11 @@ void PlotSampleDoppler(Satellite *sat, double aos, double los, double base_freq,
     if (!out || count <= 0)
         return;
 
-    double span = (los > aos) ? (los - aos) : 0.0;
+    /* span in true seconds and linear interpolation: packed units break across New Year */
+    double span = (los > aos) ? epoch_delta_seconds(aos, los) : 0.0;
     for (int i = 0; i < count; i++)
     {
-        double t = aos + span * (span > 0.0 ? (double)i / (double)(count - 1) : 0.0);
+        double t = epoch_add_seconds(aos, span * (span > 0.0 ? (double)i / (double)(count - 1) : 0.0));
         double f = (span > 0.0 && sat) ? calculate_doppler_freq(sat, t, obs, base_freq)
                                        : base_freq;
         out[i] = (float)(f - base_freq); /* offset in Hz, S-curve view */

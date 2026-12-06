@@ -1219,7 +1219,8 @@ static double RotatorHoldEndEpoch(double los_epoch)
 {
     int hold_s = RotatorGetLosHoldSec();
     if (hold_s < 0) hold_s = 0;
-    return los_epoch + (double)hold_s / 86400.0;
+    /* add in linear time so the hold window survives a New Year LOS */
+    return epoch_add_seconds(los_epoch, (double)hold_s);
 }
 
 static void RotatorFinishAndAdvance(RotatorQueueItem *item, RotatorQueueState st,
@@ -1276,12 +1277,14 @@ static void RotatorTrackTarget(RotatorQueueItem *item, float target_az, float ta
 
     float stimeout = RotCfgF(rot.slew_timeout_s, 60.0f);
     bool pre_aos_aim = before_los && now < item->aos;
+    double phase_elapsed_s = (item->phase_start_epoch > 0.0)
+                                 ? epoch_delta_seconds(item->phase_start_epoch, now)
+                                 : 0.0;
     if (pre_aos_aim && !item->arrived && rot.has_position && stimeout > 0.0f &&
-        item->phase_start_epoch > 0.0 &&
-        (now - item->phase_start_epoch) * 86400.0 > (double)stimeout)
+        item->phase_start_epoch > 0.0 && phase_elapsed_s > (double)stimeout)
     {
         LOG_DEBUG("Rotator pre-AOS slew timeout: norad=%u elapsed=%.0fs, skipping",
-                  item->norad, (now - item->phase_start_epoch) * 86400.0);
+                  item->norad, phase_elapsed_s);
         RotatorFinishAndAdvance(item, RQ_SKIPPED, now);
         return;
     }
@@ -1398,8 +1401,9 @@ void RotatorTick(const struct SatPass *passes_in, int pass_count, double now)
     }
 
     int lead_sec = RotatorGetLeadTimeSec();
-    double lead_epoch = (lead_sec > 0) ? ((double)lead_sec / 86400.0) : 0.0;
-    if (rot.park_between_passes && now < p->aos_epoch - lead_epoch)
+    if (lead_sec < 0) lead_sec = 0;
+    if (rot.park_between_passes &&
+        epoch_delta_seconds(now, p->aos_epoch) > (double)lead_sec)
     {
         RotatorPhaseEnter(item, RQ_AWAITING, now);
         RotatorTickPark();
@@ -1440,8 +1444,8 @@ double RotatorGetLosHoldRemaining(double now_epoch)
     if (hold_s <= 0)
         return 0.0;
     // RotatorTick stores the LOS it holds on, so this window matches exactly
-    double end_epoch = item->los + (double)hold_s / 86400.0;
-    double remaining = (end_epoch - now_epoch) * 86400.0;
+    double end_epoch = epoch_add_seconds(item->los, (double)hold_s);
+    double remaining = epoch_delta_seconds(now_epoch, end_epoch);
     return remaining > 0.0 ? remaining : 0.0;
 }
 

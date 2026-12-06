@@ -457,7 +457,7 @@ static bool EphemBakeStale(EphemMission *m, double current_epoch)
     for (int k = 0; k < g_ephem_bake_tab_n; k++)
     {
         if (g_ephem_bake_tab[k].m == m)
-            return fabs(current_epoch - g_ephem_bake_tab[k].epoch) * 86400.0 > 1.0;
+            return fabs(epoch_delta_seconds(g_ephem_bake_tab[k].epoch, current_epoch)) > 1.0;
     }
     return true; /* first sight of this mission */
 }
@@ -557,7 +557,7 @@ static void OrbitDrawHighlightSGP4(Satellite *sat, double current_epoch,
         return;
 
     const double epoch_dt_s = (g_highlight_epoch >= 0.0)
-                                  ? fabs(current_epoch - g_highlight_epoch) * 86400.0
+                                  ? fabs(epoch_delta_seconds(g_highlight_epoch, current_epoch))
                                   : 1.0e9;
     if (sat != g_highlight_owner || epoch_dt_s > 1.0)
     {
@@ -622,6 +622,16 @@ static void DrawLoadingScreen(float progress, const char *message, Texture2D log
     EndDrawing();
 }
 
+// finish a warp
+static void AutoWarpFinish(bool *is_auto_warping, double *auto_warp_target, double *current_epoch, double *time_multiplier, double *saved_multiplier, bool *unbounded)
+{
+    *current_epoch = *auto_warp_target;
+    *time_multiplier = 1.0;
+    *saved_multiplier = 1.0;
+    *is_auto_warping = false;
+    *unbounded = false;
+}
+
 static void UpdateAutoWarpState(bool *is_auto_warping, double *auto_warp_target, double *auto_warp_initial_diff, double *current_epoch, double *time_multiplier, double *saved_multiplier, bool *unbounded)
 {
     if (!*is_auto_warping)
@@ -631,35 +641,27 @@ static void UpdateAutoWarpState(bool *is_auto_warping, double *auto_warp_target,
         return;
     }
 
-    double diff_sec = (*auto_warp_target - *current_epoch) * 86400.0;
+    /* remaining time in true seconds: packed subtraction breaks across New Year */
+    double diff_sec = epoch_delta_seconds(*current_epoch, *auto_warp_target);
     double warp_dir = (*auto_warp_initial_diff >= 0.0) ? 1.0 : -1.0;
 
+    /* landed, or numerically past the target: snap once, never drive further away */
     if (diff_sec * warp_dir <= 0.0)
     {
-        *current_epoch = *auto_warp_target;
-        *time_multiplier = 1.0;
-        *saved_multiplier = 1.0;
-        *is_auto_warping = false;
-        *unbounded = false;
+        AutoWarpFinish(is_auto_warping, auto_warp_target, current_epoch, time_multiplier, saved_multiplier, unbounded);
+        return;
     }
-    else
-    {
-        double base_speed = fabs(*auto_warp_initial_diff) / 2.0;
-        double eased_speed = fmin(base_speed, fabs(diff_sec) * 3.0);
-        if (eased_speed < 1.0)
-            eased_speed = 1.0;
-        // easing completes a jump in ~2 s; drop the cap only for ephem window jumps
-        *time_multiplier = *unbounded ? (eased_speed * warp_dir) : ClampTimeMultiplier(eased_speed * warp_dir);
 
-        if (fabs(diff_sec) <= fabs(*time_multiplier) * GetFrameTime())
-        {
-            *current_epoch = *auto_warp_target;
-            *time_multiplier = 1.0;
-            *saved_multiplier = 1.0;
-            *is_auto_warping = false;
-            *unbounded = false;
-        }
-    }
+    double base_speed = fabs(*auto_warp_initial_diff) / 2.0;
+    double eased_speed = fmin(base_speed, fabs(diff_sec) * 3.0);
+    if (eased_speed < 1.0)
+        eased_speed = 1.0;
+    // easing completes a jump in ~2 s; drop the cap only for ephem window jumps
+    *time_multiplier = *unbounded ? (eased_speed * warp_dir) : ClampTimeMultiplier(eased_speed * warp_dir);
+
+    /* this frame's step would reach or pass the target: land exactly instead of overshooting */
+    if (fabs(diff_sec) <= fabs(*time_multiplier) * GetFrameTime())
+        AutoWarpFinish(is_auto_warping, auto_warp_target, current_epoch, time_multiplier, saved_multiplier, unbounded);
 }
 
 static bool GetMouseEarthIntersection(Vector2 mouse, bool is_2d, Camera2D cam2d, Camera3D cam3d, double gmst_deg, float earth_offset, float map_w, float map_h, float *out_lat, float *out_lon)
@@ -1806,9 +1808,10 @@ int main(int argc, char **argv)
         if (running_live && live_follow)
             current_epoch = real_now;
         else
-            current_epoch = normalize_epoch(current_epoch + (GetFrameTime() * time_multiplier) / 86400.0);
+            /* linear step: stays monotonic and year rollover stays exact */
+            current_epoch = epoch_add_seconds(current_epoch, GetFrameTime() * time_multiplier);
 
-        live_follow = running_live && (fabs(current_epoch - real_now) * 86400.0 < LIVE_WINDOW_SEC);
+        live_follow = running_live && (fabs(epoch_delta_seconds(real_now, current_epoch)) < LIVE_WINDOW_SEC);
 
         /* SGP4 call accounting, reported every 120 frames; only the single highlighted orbit still samples SGP4 (<= 256 calls). */
         static double sgp4_probe_cache_acc = 0.0;
@@ -1848,7 +1851,7 @@ int main(int argc, char **argv)
                 if (m && (current_unix < m->t0_unix || current_unix > m->t1_unix))
                 {
                     auto_warp_target = get_epoch_from_unix(m->t0_unix);
-                    auto_warp_initial_diff = (auto_warp_target - current_epoch) * 86400.0;
+                    auto_warp_initial_diff = epoch_delta_seconds(current_epoch, auto_warp_target);
                     auto_warp_unbounded = true;
                     is_auto_warping = true;
                 }

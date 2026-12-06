@@ -303,6 +303,198 @@ static bool DrawHMSField(int *hour, int *minute, int *second, char *buf, size_t 
     return changed;
 }
 
+/**
+ * mirror the canonical pending date/time into the HMS box and the calendar month
+ * view, so every entry path (calendar, HMS, manual, reset) stays consistent.
+ */
+static void SyncPendingWidgets(int year, int doy, int hour, int minute, int second,
+                              char *hms_buf, size_t hms_sz, int *cal_year, int *cal_mon)
+{
+    snprintf(hms_buf, hms_sz, "%02d:%02d:%02d", hour, minute, second);
+    int mday = 1;
+    DoyToMonthDay(year, doy, cal_mon, &mday);
+    *cal_year = year;
+}
+
+/** render the pending date/time in the calendar notation the manual field accepts. */
+static void ManualBufferFromFields(char *buf, size_t buf_sz, int year, int doy, int hour, int minute, int second)
+{
+    int mon = 1, mday = 1;
+    DoyToMonthDay(year, doy, &mon, &mday);
+    snprintf(buf, buf_sz, "%04d-%02d-%02d %02d:%02d:%02d", year, mon, mday, hour, minute, second);
+}
+
+/* -- Manual date/time entry ------------------------------------------------ */
+
+/** parsed result of a manual "YYYY-MM-DD HH:MM[:SS]" / "YYYY-DDD HH:MM[:SS]" entry. */
+typedef struct
+{
+    bool ok;
+    int  year, doy, hour, minute, second;
+    char error[112];
+} ManualTimeFields;
+
+/* sane year window for manual entries (the epoch is packed as year * 1000 + doy) */
+static const int kManualMinYear = 1900;
+static const int kManualMaxYear = 2999;
+
+/** read min_digits..max_digits decimal digits at *p, advancing past them. */
+static bool ReadDecimal(const char **p, int min_digits, int max_digits, int *out)
+{
+    const char *s = *p;
+    int n = 0;
+    while (n < max_digits && s[n] >= '0' && s[n] <= '9')
+        n++;
+    if (n < min_digits)
+        return false;
+    int v = 0;
+    for (int i = 0; i < n; i++)
+        v = v * 10 + (s[i] - '0');
+    *p   = s + n;
+    *out = v;
+    return true;
+}
+
+/** skip blanks so "  2027-01-15 12:30" and a trailing newline are accepted. */
+static void SkipBlanks(const char **p)
+{
+    while (**p == ' ' || **p == '\t' || **p == '\r' || **p == '\n')
+        ++(*p);
+}
+
+/** tag the parse result with a reason and hand it back for `return`. */
+static ManualTimeFields ManualParseError(ManualTimeFields f, const char *msg)
+{
+    snprintf(f.error, sizeof(f.error), "%s", msg);
+    return f;
+}
+
+/**
+ * strict parser for manual entries: "YYYY-MM-DD HH:MM[:SS]" (calendar date) or
+ * "YYYY-DDD HH:MM[:SS]" (day of year). Seconds are optional; blanks separate the
+ * date and time, and any other extra text is rejected.
+ */
+static ManualTimeFields ParseManualTime(const char *text)
+{
+    ManualTimeFields f = {};
+    f.ok = false;
+    snprintf(f.error, sizeof(f.error), "Use YYYY-MM-DD HH:MM[:SS] or YYYY-DDD HH:MM[:SS]");
+
+    const char *p = text ? text : "";
+    SkipBlanks(&p);
+    if (*p == '\0')
+        return ManualParseError(f, "Enter a date and time");
+
+    int year = 0, first = 0, hour = 0, minute = 0, second = 0;
+
+    /* year: exactly four digits, then the date separator */
+    if (!ReadDecimal(&p, 4, 4, &year))
+        return ManualParseError(f, "Year must be four digits (YYYY)");
+    if (*p != '-')
+        return ManualParseError(f, "Expected '-' after the year");
+    p++;
+
+    /* month-day or day-of-year: the following separator disambiguates the two */
+    if (!ReadDecimal(&p, 1, 3, &first))
+        return ManualParseError(f, "Missing month or day of year");
+
+    int doy = 0;
+    if (*p == '-')
+    {
+        p++;
+        int mon  = first;
+        int mday = 0;
+        if (mon < 1 || mon > 12)
+            return ManualParseError(f, "Month must be 01-12");
+        if (!ReadDecimal(&p, 1, 2, &mday))
+            return ManualParseError(f, "Missing day of month");
+        if (mday < 1 || mday > DaysInMonth(year, mon))
+            return ManualParseError(f, "Day out of range for that month");
+        doy = MonthDayToDoy(year, mon, mday);
+    }
+    else
+    {
+        doy = first;
+        if (doy < 1 || doy > MonthDayToDoy(year, 12, 31))
+            return ManualParseError(f, "Day of year must be 001-365/366");
+    }
+
+    /* time: HH:MM with an optional :SS */
+    SkipBlanks(&p);
+    if (*p == '\0')
+        return ManualParseError(f, "Missing time (HH:MM)");
+    if (!ReadDecimal(&p, 1, 2, &hour))
+        return ManualParseError(f, "Missing hour");
+    if (*p != ':')
+        return ManualParseError(f, "Expected HH:MM after the date");
+    p++;
+    if (!ReadDecimal(&p, 1, 2, &minute))
+        return ManualParseError(f, "Missing minutes");
+    if (*p == ':')
+    {
+        p++;
+        if (!ReadDecimal(&p, 1, 2, &second))
+            return ManualParseError(f, "Missing seconds");
+    }
+
+    SkipBlanks(&p);
+    if (*p != '\0')
+        return ManualParseError(f, "Unexpected trailing characters");
+
+    if (year < kManualMinYear || year > kManualMaxYear)
+        return ManualParseError(f, "Year must be between 1900 and 2999");
+    if (hour > 23)
+        return ManualParseError(f, "Hour must be 00-23");
+    if (minute > 59)
+        return ManualParseError(f, "Minutes must be 00-59");
+    if (second > 59)
+        return ManualParseError(f, "Seconds must be 00-59");
+
+    f.ok     = true;
+    f.year   = year;
+    f.doy    = doy;
+    f.hour   = hour;
+    f.minute = minute;
+    f.second = second;
+    return f;
+}
+
+/**
+ * manual entry row: text field, accepted-format/timezone hint and an inline
+ * validation message. `parse` is refreshed whenever the user edits the text;
+ * returns true when Enter was pressed, sets *edited when the buffer changed.
+ */
+static bool DrawManualField(char *buf, size_t buf_sz, float width, bool local_time, ManualTimeFields *parse, bool *edited)
+{
+    ImGui::SetNextItemWidth(width);
+    bool entered = ImGui::InputText("##manualdt", buf, buf_sz, ImGuiInputTextFlags_EnterReturnsTrue);
+    *edited      = ImGui::IsItemEdited();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("YYYY-MM-DD HH:MM:SS\nYYYY-DDD HH:MM:SS\nSeconds optional. Enter applies.");
+
+    if (*edited)
+        *parse = ParseManualTime(buf);
+
+    /* wrap to the calendar width so this tab cannot widen the popup and make it jump */
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextDisabled("YYYY-MM-DD HH:MM[:SS]  or  YYYY-DDD HH:MM[:SS]  (%s)", local_time ? "local time" : "UTC");
+
+    if (!parse->ok)
+    {
+        ImGui::TextColored(ThemeColor(g_theme.ui.error), ICON_FA_TRIANGLE_EXCLAMATION " %s", parse->error);
+        ImGui::PopTextWrapPos();
+        return entered;
+    }
+
+    /* echo the resolved value so both accepted notations can be compared at a glance */
+    int mon = 1, mday = 1;
+    DoyToMonthDay(parse->year, parse->doy, &mon, &mday);
+    ImGui::TextDisabled(ICON_FA_CIRCLE_CHECK " %04d-%02d-%02d (DOY %03d) %02d:%02d:%02d",
+                        parse->year, mon, mday, parse->doy, parse->hour, parse->minute, parse->second);
+    ImGui::PopTextWrapPos();
+    return entered;
+}
+
 /* -- Live badge ------------------------------------------------------------ */
 
 // shared badge geometry so the painted indicator matches the reserved width
@@ -368,7 +560,8 @@ static void DrawBottomBar(UIContext *ctx, AppConfig *cfg)
     epoch_to_datetime_str(*ctx->current_epoch, time_str);
 
     double real_now  = get_current_real_time_epoch_hr();
-    double drift_sec = fabs(*ctx->current_epoch - real_now) * 86400.0;
+    /* true seconds: packed subtraction is wrong across a year boundary */
+    double drift_sec = fabs(epoch_delta_seconds(real_now, *ctx->current_epoch));
     bool is_paused = (*ctx->time_multiplier == 0.0);
     bool is_live = (!*ctx->is_auto_warping) && (*ctx->time_multiplier == 1.0) && (drift_sec < LIVE_WINDOW_SEC);
 
@@ -414,10 +607,16 @@ static void DrawBottomBar(UIContext *ctx, AppConfig *cfg)
                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
                              ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground;
 
-    /* pending date/time edit fields for the clock popup */
+    /* pending date/time edit fields for the clock popup (one canonical value shared by both tabs) */
     static int  s_year = 2000, s_day = 1, s_hour = 0, s_min = 0, s_sec = 0;
     static char s_hms_buf[16] = "00:00:00";
     static int  s_cal_year = 2000, s_cal_mon = 1;
+    /* manual-entry tab state */
+    static char s_manual_buf[40] = "2000-01-01 00:00:00";
+    static int  s_popup_tab      = 0;     /* last-used tab for this session (0 = Calendar, 1 = Manual) */
+    static int  s_pending_tab    = -1;    /* one-shot SetSelected request for the frame the popup opens */
+    static bool s_manual_dirty   = false; /* user typed: never clobber the field with a prefill */
+    static bool s_manual_refresh = false; /* re-seed the field from the pending value on the next frame */
 
     /* window-relative row offsets */
     float badge_y     = pad_y;
@@ -491,10 +690,12 @@ static void DrawBottomBar(UIContext *ctx, AppConfig *cfg)
         if (ImGui::Button(ICON_FA_CLOCK "##timeedit", ImVec2(btn_sz, btn_sz)))
         {
             epoch_to_local_fields(*ctx->current_epoch, &s_year, &s_day, &s_hour, &s_min, &s_sec);
-            snprintf(s_hms_buf, sizeof(s_hms_buf), "%02d:%02d:%02d", s_hour, s_min, s_sec);
-            int mday;
-            DoyToMonthDay(s_year, s_day, &s_cal_mon, &mday);
-            s_cal_year = s_year;
+            SyncPendingWidgets(s_year, s_day, s_hour, s_min, s_sec, s_hms_buf, sizeof(s_hms_buf), &s_cal_year, &s_cal_mon);
+            /* a fresh open restarts the manual entry from the pending value */
+            ManualBufferFromFields(s_manual_buf, sizeof(s_manual_buf), s_year, s_day, s_hour, s_min, s_sec);
+            s_manual_dirty   = false;
+            s_manual_refresh = false;
+            s_pending_tab    = s_popup_tab; /* reopen on the tab used last */
             ImGui::OpenPopup("##timepop");
         }
         ImGui::PopStyleColor();
@@ -511,7 +712,7 @@ static void DrawBottomBar(UIContext *ctx, AppConfig *cfg)
         ImGui::SetCursorPos(ImVec2(badge_x, badge_y));
         DrawLiveBadge(is_live, is_paused, row_h);
 
-        /* clock popup: calendar + time field + Apply/Reset/Close */
+        /* clock popup: Calendar | Manual tabs, with Apply/Reset/Close shared below them */
         if (ImGui::BeginPopup("##timepop"))
         {
             /* header row: title left, close X right */
@@ -527,35 +728,96 @@ static void DrawBottomBar(UIContext *ctx, AppConfig *cfg)
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Close without applying");
             ImGui::Separator();
 
-            DrawCalendarBody(&s_year, &s_day, &s_cal_year, &s_cal_mon, cfg->first_day_of_week);
+            /* entering the Manual tab re-seeds the field from the pending value, but
+               never over text the user typed themselves */
+            if (s_manual_refresh)
+            {
+                if (!s_manual_dirty)
+                    ManualBufferFromFields(s_manual_buf, sizeof(s_manual_buf), s_year, s_day, s_hour, s_min, s_sec);
+                s_manual_refresh = false;
+            }
+
+            /* the calendar grid sets the popup width; the manual field matches it so the
+               popup cannot jump when the tabs are switched */
+            float cal_cell_w = ImGui::CalcTextSize("30").x + 2.0f * style.FramePadding.x;
+            float cal_w      = 7.0f * cal_cell_w + 6.0f * style.ItemSpacing.x;
+
+            bool             local_time = GetUseLocalTime();
+            ManualTimeFields manual     = ParseManualTime(s_manual_buf);
+            bool             enter_apply = false;
+            int              active_tab  = -1;
+
+            if (ImGui::BeginTabBar("##timepop_tabs"))
+            {
+                if (ImGui::BeginTabItem("Calendar", NULL, (s_pending_tab == 0) ? ImGuiTabItemFlags_SetSelected : 0))
+                {
+                    active_tab = 0;
+                    if (DrawCalendarBody(&s_year, &s_day, &s_cal_year, &s_cal_mon, cfg->first_day_of_week))
+                        s_manual_dirty = false; /* pending moved: let the manual text follow it again */
+
+                    ImGui::Separator();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(ThemeColor(g_theme.ui.text_dim), "Time");
+                    ImGui::SameLine(0.0f, spacing);
+                    if (DrawHMSField(&s_hour, &s_min, &s_sec, s_hms_buf, sizeof(s_hms_buf), time_w))
+                        s_manual_dirty = false; /* pending moved: let the manual text follow it again */
+                    ImGui::EndTabItem();
+                }
+
+                if (ImGui::BeginTabItem("Manual", NULL, (s_pending_tab == 1) ? ImGuiTabItemFlags_SetSelected : 0))
+                {
+                    active_tab   = 1;
+                    bool edited  = false;
+                    enter_apply  = DrawManualField(s_manual_buf, sizeof(s_manual_buf), cal_w, local_time, &manual, &edited);
+                    if (edited)
+                    {
+                        s_manual_dirty = true;
+                        /* a valid entry becomes the pending value shared with the Calendar tab */
+                        if (manual.ok)
+                        {
+                            s_year = manual.year;
+                            s_day  = manual.doy;
+                            s_hour = manual.hour;
+                            s_min  = manual.minute;
+                            s_sec  = manual.second;
+                            SyncPendingWidgets(s_year, s_day, s_hour, s_min, s_sec, s_hms_buf, sizeof(s_hms_buf), &s_cal_year, &s_cal_mon);
+                        }
+                    }
+                    ImGui::EndTabItem();
+                }
+                ImGui::EndTabBar();
+            }
+
+            s_pending_tab = -1;
+            if (active_tab >= 0 && active_tab != s_popup_tab)
+            {
+                /* remember the tab for the session; coming back re-seeds the manual text */
+                s_popup_tab      = active_tab;
+                s_manual_refresh = (active_tab == 1);
+            }
 
             ImGui::Separator();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(ThemeColor(g_theme.ui.text_dim), "Time");
-            ImGui::SameLine(0.0f, spacing);
-            DrawHMSField(&s_hour, &s_min, &s_sec, s_hms_buf, sizeof(s_hms_buf), time_w);
 
-            ImGui::Separator();
+            /* an unparsable manual entry keeps Apply disabled until the text is fixed */
+            bool can_apply = (active_tab != 1) || manual.ok;
+            bool do_apply  = enter_apply && can_apply;
+
+            ImGui::BeginDisabled(!can_apply);
             ImGui::PushStyleColor(ImGuiCol_Text, ThemeColor(g_theme.ui.accent));
             if (ImGui::Button("Apply", ImVec2(3.0f * btn_sz, 0.0f)))
-            {
-                *ctx->current_epoch = local_fields_to_epoch(s_year, s_day, s_hour, s_min, s_sec);
-                // leaving the wall clock on purpose: drop the live lock so the main loop doesn't snap back to "now"
-                if (ctx->live_follow)
-                    *ctx->live_follow = false;
-                ImGui::CloseCurrentPopup();
-            }
+                do_apply = true;
             ImGui::PopStyleColor();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Apply the selected date/time to the simulation");
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(can_apply ? "Apply the selected date/time to the simulation" : "Fix the manual entry before applying");
 
             ImGui::SameLine(0.0f, spacing);
             if (ImGui::Button("Reset", ImVec2(3.0f * btn_sz, 0.0f)))
             {
                 epoch_to_local_fields(get_current_real_time_epoch(), &s_year, &s_day, &s_hour, &s_min, &s_sec);
-                snprintf(s_hms_buf, sizeof(s_hms_buf), "%02d:%02d:%02d", s_hour, s_min, s_sec);
-                int mday;
-                DoyToMonthDay(s_year, s_day, &s_cal_mon, &mday);
-                s_cal_year = s_year;
+                SyncPendingWidgets(s_year, s_day, s_hour, s_min, s_sec, s_hms_buf, sizeof(s_hms_buf), &s_cal_year, &s_cal_mon);
+                ManualBufferFromFields(s_manual_buf, sizeof(s_manual_buf), s_year, s_day, s_hour, s_min, s_sec);
+                s_manual_dirty = false;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Load current real time into the fields (does not apply)");
 
@@ -565,6 +827,26 @@ static void DrawBottomBar(UIContext *ctx, AppConfig *cfg)
                 ImGui::CloseCurrentPopup();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Close without applying");
+
+            if (do_apply)
+            {
+                /* an in-flight warp leaves a huge eased multiplier behind; capture that
+                   before cancelling it so the clock does not race off the manual epoch */
+                bool was_warping = (ctx->is_auto_warping != NULL) && *ctx->is_auto_warping;
+
+                *ctx->current_epoch = local_fields_to_epoch(s_year, s_day, s_hour, s_min, s_sec);
+                // leaving the wall clock on purpose: drop the live lock so the main loop doesn't snap back to "now"
+                if (ctx->live_follow)
+                    *ctx->live_follow = false;
+                // an active warp would otherwise drag the clock straight off the manual epoch
+                if (was_warping && ctx->time_multiplier)
+                    *ctx->time_multiplier = 1.0; /* match AutoWarpFinish()'s landing speed */
+                if (ctx->is_auto_warping)
+                    *ctx->is_auto_warping = false;
+                if (ctx->auto_warp_unbounded)
+                    *ctx->auto_warp_unbounded = false;
+                ImGui::CloseCurrentPopup();
+            }
 
             ImGui::EndPopup();
         }
