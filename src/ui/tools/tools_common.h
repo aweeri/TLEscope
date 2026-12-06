@@ -115,8 +115,4 @@ void DrawClickableRADec(const char *label, double deg_value, int *format_var, bo
 float OrbitDirectionIntensity(double phase, bool animated, double anim_time,
                               float floor = ORBIT_DIR_MIN);
 
-// line-width multiplier paired with OrbitDirectionIntensity (2D ground tracks)
-float OrbitDirectionWidth(double phase, bool animated, double anim_time,
-                          float floor = ORBIT_DIR_MIN);
-
 #endif /* TOOLS_COMMON_H */

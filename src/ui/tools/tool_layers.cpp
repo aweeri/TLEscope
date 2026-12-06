@@ -453,7 +453,7 @@ void DrawPanelLayers(UIContext *ctx, AppConfig *cfg)
             bool val = ToolSettingGetBool(cfg, LAYERS_KEY_ORBIT_DIRECTION, true);
             bool prev = val;
             DrawLayerCheckbox("Direction", &val, ICON_FA_ARROW_RIGHT_LONG,
-                              "Fade orbit lines along the direction of motion: the trail behind each satellite/moon is brighter and thicker than the path ahead (2D and 3D)");
+                              "Fade 3D orbit lines along the direction of motion: the trail behind each satellite/moon is brighter and thicker than the path ahead");
             if (val != prev)
                 ToolSettingSetBool(cfg, LAYERS_KEY_ORBIT_DIRECTION, val);
 

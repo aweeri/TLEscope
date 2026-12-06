@@ -416,15 +416,6 @@ static Color ApplyOrbitDirection(Color c, double phase, float floor = ORBIT_DIR_
     return c;
 }
 
-/** line-width multiplier for the direction ramp (1.0 when the layer is off) */
-static float OrbitDirectionWidthScale(double phase, float floor = ORBIT_DIR_MIN)
-{
-    if (!ToolSettingGetBool(&cfg, LAYERS_KEY_ORBIT_DIRECTION, true))
-        return 1.0f;
-    const bool anim = ToolSettingGetBool(&cfg, LAYERS_KEY_ORBIT_DIRECTION_ANIM, false);
-    return OrbitDirectionWidth(phase, anim, GetTime(), floor);
-}
-
 static Vector4 OrbitColorToVec4(Color c)
 {
     return (Vector4){ c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f };
@@ -3014,24 +3005,6 @@ int main(int argc, char **argv)
                                                             : g_theme.world.orbit),
                                 sat_alpha);
 
-                            // ephem has no mean-motion period: use its window span instead
-                            double period_days = 1.0 / 1440.0;
-                            if (SatIsEphem(&satellites[i]))
-                            {
-                                EphemMission *em = EphemGetById(satellites[i].ephem_id);
-                                double span_s = (em != NULL && em->t1_unix > em->t0_unix)
-                                                    ? (em->t1_unix - em->t0_unix)
-                                                    : 0.0;
-                                if (span_s > 0.0)
-                                    period_days = span_s / 86400.0;
-                            }
-                            else
-                            {
-                                period_days = (2.0 * PI / satellites[i].mean_motion) / 86400.0;
-                                if (!(period_days > 0.0) || !(period_days < 1.0e6))
-                                    period_days = 1.0 / 1440.0;
-                            }
-
                             const bool want_sunlit = cfg.highlight_sunlit && apply_sunlit;
                             const FutureTrackCacheEntry *ftc = GetFutureTrackSamples(
                                 &satellites[i], segments, future_orbit_span, current_epoch,
@@ -3108,17 +3081,6 @@ int main(int argc, char **argv)
                                         if (cfg.highlight_sunlit && apply_sunlit && is_sunlit_arr[j])
                                             drawCol = ApplyAlpha(g_theme.world.sat_hover, sat_alpha);
                                         float track_w = is_hl ? 2.0f : (extra_is_fav_color ? 1.5f : 1.0f);
-                                        /* direction trail is a selected-orbit indicator: dimmed tracks stay flat */
-                                        if (is_hl || extra_is_fav_color)
-                                        {
-                                            const float dir_floor = is_hl ? ORBIT_DIR_MIN_SELECTED : ORBIT_DIR_MIN;
-                                            // 2D tracks only draw the future; anchor the trail at the sat and clamp so it never wraps
-                                            const double dir_phase = (track_times[j] - current_epoch) / period_days;
-                                            const double trail_phase = fmax(-dir_phase, -(double)ORBIT_DIR_TRAIL_LEN);
-                                            drawCol = ApplyOrbitDirection(drawCol, trail_phase, dir_floor);
-                                            /* keep the 2D trail thin: damp the width ramp the 3D-style width uses */
-                                            track_w *= 1.0f + (OrbitDirectionWidthScale(trail_phase, dir_floor) - 1.0f) * 0.2f;
-                                        }
                                         /* transit accent wins over all other segment coloring */
                                         if (in_transit[j - 1] || in_transit[j])
                                             drawCol = g_theme.ui.accent;

@@ -141,13 +141,6 @@ float OrbitDirectionIntensity(double phase, bool animated, double anim_time, flo
     return floor + (1.0f - floor) * (float)g;
 }
 
-float OrbitDirectionWidth(double phase, bool animated, double anim_time, float floor)
-{
-    const float t = (OrbitDirectionIntensity(phase, animated, anim_time, floor) - floor) /
-                    (1.0f - floor);
-    return 1.0f + t * (ORBIT_DIR_WIDTH_MAX - 1.0f);
-}
-
 // -- Data Source Selection List (shopping-cart model) -----------------------
 
 static DataSourceSelection g_data_selections[MAX_DATA_SOURCE_SELECTIONS];
