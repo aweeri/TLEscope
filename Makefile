@@ -98,11 +98,11 @@ TOTAL_WIN_OBJ := $(words $(OBJ_WIN))
 all: linux
 
 prepare:
-	@mkdir -p /tmp
-	@echo "$(TOTAL_OBJ)" > /tmp/tlescope_build_total
-	@echo "0" > /tmp/tlescope_build_counter
-	@echo "$(TOTAL_WIN_OBJ)" > /tmp/tlescope_build_total_win
-	@echo "0" > /tmp/tlescope_build_counter_win
+	@mkdir -p build/.progress
+	@echo "$(TOTAL_OBJ)" > build/.progress/total
+	@echo "0" > build/.progress/counter
+	@echo "$(TOTAL_WIN_OBJ)" > build/.progress/total_win
+	@echo "0" > build/.progress/counter_win
 
 build/main.o: src/render/map_view.h src/expo/expo_mode.h src/ui/logo.h
 
@@ -183,34 +183,20 @@ bin/TLEscope.exe: $(OBJ_WIN) build_win/versioninfo.o $(RAYLIB_LIB) | bin
 	$(CC_WIN) $(CXXFLAGS_WIN) -o $@ $(OBJ_WIN) build_win/versioninfo.o $(LDFLAGS_WIN)
 	@printf "\033[1;32mBuild complete! \033[0m\033[0;36mTLEscope v$(GIT_VERSION)\033[0m\n"
 
-bin/TLEscope-arm64.exe: $(OBJ_WIN) build_win/versioninfo.o | bin
+bin/TLEscope-arm64.exe: $(OBJ_WIN) build_win/versioninfo.o $(RAYLIB_LIB) | bin
 	@printf "\033[1;35mLinking...\033[0m\n"
 	$(CC_WIN) $(CXXFLAGS_WIN) -o $@ $^ $(LDFLAGS_WIN)
 	@printf "\033[1;32mBuild complete! \033[0m\033[0;36mTLEscope v$(GIT_VERSION)\033[0m\n"
 
-build/%.o: src/%.cpp | prepare build
-	@mkdir -p $(@D)
-	@scripts/progress.sh $(CC_LINUX) $(CXXFLAGS_LIN) -c $< -o $@
+vpath %.cpp src lib/imgui lib/rlImGui
 
-build/%.o: lib/imgui/%.cpp | prepare build
+build/%.o: %.cpp | prepare build
 	@mkdir -p $(@D)
-	@scripts/progress.sh $(CC_LINUX) $(CXXFLAGS_LIN) -c $< -o $@
+	@COUNTER_FILE=build/.progress/counter TOTAL_FILE=build/.progress/total scripts/progress.sh $(CC_LINUX) $(CXXFLAGS_LIN) -c $< -o $@
 
-build/%.o: lib/rlImGui/%.cpp | prepare build
+build_win/%.o: %.cpp | prepare build_win
 	@mkdir -p $(@D)
-	@scripts/progress.sh $(CC_LINUX) $(CXXFLAGS_LIN) -c $< -o $@
-
-build_win/%.o: src/%.cpp | prepare build_win
-	@mkdir -p $(@D)
-	@COUNTER_FILE=/tmp/tlescope_build_counter_win TOTAL_FILE=/tmp/tlescope_build_total_win scripts/progress.sh $(CC_WIN) $(CXXFLAGS_WIN) -c $< -o $@
-
-build_win/%.o: lib/imgui/%.cpp | prepare build_win
-	@mkdir -p $(@D)
-	@COUNTER_FILE=/tmp/tlescope_build_counter_win TOTAL_FILE=/tmp/tlescope_build_total_win scripts/progress.sh $(CC_WIN) $(CXXFLAGS_WIN) -c $< -o $@
-
-build_win/%.o: lib/rlImGui/%.cpp | prepare build_win
-	@mkdir -p $(@D)
-	@COUNTER_FILE=/tmp/tlescope_build_counter_win TOTAL_FILE=/tmp/tlescope_build_total_win scripts/progress.sh $(CC_WIN) $(CXXFLAGS_WIN) -c $< -o $@
+	@COUNTER_FILE=build/.progress/counter_win TOTAL_FILE=build/.progress/total_win scripts/progress.sh $(CC_WIN) $(CXXFLAGS_WIN) -c $< -o $@
 
 # The .rc embeds both the VERSIONINFO and the application ICON, so the icon
 # must exist before windres runs (and therefore before the exe is linked).
@@ -243,8 +229,6 @@ bin:
 
 clean:
 	rm -rf build build_win bin dist
-	rm -f /tmp/tlescope_build_total /tmp/tlescope_build_counter
-	rm -f /tmp/tlescope_build_total_win /tmp/tlescope_build_counter_win
 
 install:
 	@echo "Installing to $(DESTDIR)$(INSTALL_DIR)..."
@@ -267,7 +251,7 @@ install:
 	@echo 'Type=Application' >> $(DESTDIR)$(APP_DIR)/TLEscope.desktop
 	@echo 'Name=TLEscope' >> $(DESTDIR)$(APP_DIR)/TLEscope.desktop
 	@echo 'Exec=TLEscope' >> $(DESTDIR)$(APP_DIR)/TLEscope.desktop
-	@echo 'Icon=$(DESTDIR)$(INSTALL_DIR)/logo' >> $(DESTDIR)$(APP_DIR)/TLEscope.desktop
+	@echo 'Icon=$(INSTALL_DIR)/logo' >> $(DESTDIR)$(APP_DIR)/TLEscope.desktop
 	@echo 'Terminal=false' >> $(DESTDIR)$(APP_DIR)/TLEscope.desktop
 	@echo 'Categories=Utility;Science;' >> $(DESTDIR)$(APP_DIR)/TLEscope.desktop
 	@echo "Install complete. You can now execute 'TLEscope' from anywhere."
