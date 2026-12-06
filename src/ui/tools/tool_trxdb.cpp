@@ -22,7 +22,7 @@
 
 // -- Constants -------------------------------------------------------------
 
-#define TRXDB_BASE "https://trxdb.mrtalon.eu/api/v1/object"
+#define TRXDB_BASE "https://api.satrx.wiki/api/v1/object"
 #define MAX_TRXDB_TRANSPONDERS 32
 
 // -- Parsed data -----------------------------------------------------------
@@ -50,6 +50,7 @@ typedef struct {
     char description[128];
     char mode[16];
     char uplink[32];
+    char downlink[32];
     char symrate[32];
     char bandwidth[32];
     char modulation[32];
@@ -64,6 +65,7 @@ typedef struct {
 typedef struct {
     int gen;                 // generation this result belongs to
     bool ok;                 // object JSON fetch succeeded
+    bool not_found;          // API answered 404: this NORAD id is not in the database
     char *object_json;       // heap buffer (owned)
     size_t object_json_size;
     bool image_ok;
@@ -88,6 +90,7 @@ static TrxdbTransponder s_transponders[MAX_TRXDB_TRANSPONDERS];
 static int s_transponder_count = 0;
 static Texture2D s_tex = {0};
 static bool s_tex_valid = false;
+static bool s_not_found = false;           // last fetch answered 404
 
 // -- Helpers ---------------------------------------------------------------
 
@@ -204,40 +207,51 @@ static int parse_transponders_json(const char *json, TrxdbTransponder *out, int 
     {
         return 0;
     }
-    if (!root.is_object())
+
+    const nlohmann::json *list = NULL;
+    if (root.is_array())
+    {
+        list = &root;
+    }
+    else if (root.is_object())
+    {
+        auto found = root.find("found");
+        if (found != root.end() && found->is_array())
+            list = &(*found);
+    }
+    if (!list)
         return 0;
 
-    auto found = root.find("found");
-    if (found != root.end() && found->is_array())
+    int n = (int)list->size();
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++)
     {
-        int n = (int)found->size();
-        if (n > max) n = max;
-        for (int i = 0; i < n; i++)
-        {
-            const nlohmann::json &t = found->at(i);
-            TrxdbTransponder *tp = &out[count];
-            memset(tp, 0, sizeof(*tp));
+        const nlohmann::json &t = list->at(i);
+        if (!t.is_object())
+            continue;
+        TrxdbTransponder *tp = &out[count];
+        memset(tp, 0, sizeof(*tp));
 
-            get_str_field(t, "id", tp->id, sizeof(tp->id));
-            get_str_field(t, "object", tp->object, sizeof(tp->object));
-            get_str_field(t, "type", tp->type, sizeof(tp->type));
-            get_str_field(t, "status", tp->status, sizeof(tp->status));
-            get_str_field(t, "description", tp->description, sizeof(tp->description));
-            get_str_field(t, "mode", tp->mode, sizeof(tp->mode));
-            get_str_field(t, "modulation", tp->modulation, sizeof(tp->modulation));
-            get_str_field(t, "fec", tp->fec, sizeof(tp->fec));
-            get_str_field(t, "created", tp->created, sizeof(tp->created));
-            get_str_field(t, "updated", tp->updated, sizeof(tp->updated));
+        get_str_field(t, "id", tp->id, sizeof(tp->id));
+        get_str_field(t, "object", tp->object, sizeof(tp->object));
+        get_str_field(t, "type", tp->type, sizeof(tp->type));
+        get_str_field(t, "status", tp->status, sizeof(tp->status));
+        get_str_field(t, "description", tp->description, sizeof(tp->description));
+        get_str_field(t, "mode", tp->mode, sizeof(tp->mode));
+        get_str_field(t, "modulation", tp->modulation, sizeof(tp->modulation));
+        get_str_field(t, "fec", tp->fec, sizeof(tp->fec));
+        get_str_field(t, "created", tp->created, sizeof(tp->created));
+        get_str_field(t, "updated", tp->updated, sizeof(tp->updated));
 
-            get_num_or_str_field(t, "uplink", tp->uplink, sizeof(tp->uplink));
-            get_num_or_str_field(t, "symrate", tp->symrate, sizeof(tp->symrate));
-            get_num_or_str_field(t, "bandwidth", tp->bandwidth, sizeof(tp->bandwidth));
+        get_num_or_str_field(t, "uplink", tp->uplink, sizeof(tp->uplink));
+        get_num_or_str_field(t, "downlink", tp->downlink, sizeof(tp->downlink));
+        get_num_or_str_field(t, "symrate", tp->symrate, sizeof(tp->symrate));
+        get_num_or_str_field(t, "bandwidth", tp->bandwidth, sizeof(tp->bandwidth));
 
-            auto enc = t.find("encrypted");
-            tp->encrypted = (enc != t.end() && enc->is_boolean()) ? enc->get<bool>() : false;
+        auto enc = t.find("encrypted");
+        tp->encrypted = (enc != t.end() && enc->is_boolean()) ? enc->get<bool>() : false;
 
-            count++;
-        }
+        count++;
     }
 
     return count;
@@ -263,10 +277,12 @@ static void trxdb_worker_fetch(int gen, std::string norad)
     }
     else
     {
+        res.not_found = (obj.http_code == 404);
+        LOG_WARN("TRXDB: object fetch for %s failed (HTTP %ld)", norad.c_str(), obj.http_code);
         FreeFetchResult(&obj);
     }
 
-    // image
+    // image: the API serves JPEG, which raylib decodes natively
     snprintf(url, sizeof(url), "%s/%s/image", TRXDB_BASE, norad.c_str());
     FetchResult img = FetchFromCustomURL(url);
     if (img.success)
@@ -375,6 +391,7 @@ void DrawPanelTrxdb(UIContext *ctx, AppConfig *cfg)
         }
 
         s_info_valid = false;
+        s_not_found = pending.not_found;
         if (pending.ok && pending.object_json)
         {
             parse_object_json(pending.object_json, &s_info);
@@ -414,8 +431,9 @@ void DrawPanelTrxdb(UIContext *ctx, AppConfig *cfg)
         }
         else
         {
-            LOG_WARN("TRXDB: image fetch failed or empty (%d, %zu bytes)",
-                     pending.image_ok ? 1 : 0, pending.image_size);
+            if (!pending.not_found)
+                LOG_WARN("TRXDB: image fetch failed or empty (%d, %zu bytes)",
+                         pending.image_ok ? 1 : 0, pending.image_size);
         }
 
         trxdb_free_result(&pending);
@@ -461,8 +479,12 @@ void DrawPanelTrxdb(UIContext *ctx, AppConfig *cfg)
 
     if (!s_info_valid)
     {
-        ImGui::TextColored(ThemeColor(g_theme.ui.error),
-                           "%s Failed to fetch object data from TRXDB.", ICON_FA_CIRCLE_INFO);
+        if (s_not_found)
+            ImGui::TextColored(ThemeColor(g_theme.ui.text_dim),
+                               "%s NORAD %s is not in trxDB.", ICON_FA_CIRCLE_INFO, norad);
+        else
+            ImGui::TextColored(ThemeColor(g_theme.ui.error),
+                               "%s Failed to fetch object data from TRXDB.", ICON_FA_CIRCLE_INFO);
         ImGui::PopTextWrapPos();
         return;
     }
@@ -528,6 +550,7 @@ void DrawPanelTrxdb(UIContext *ctx, AppConfig *cfg)
                 InfoRow("Status", "%s", t->status);
                 InfoRow("Mode", "%s", t->mode);
                 InfoRow("Uplink", "%s", t->uplink);
+                InfoRow("Downlink", "%s", t->downlink);
                 InfoRow("Symrate", "%s", t->symrate);
                 InfoRow("Bandwidth", "%s", t->bandwidth);
                 InfoRow("Modulation", "%s", t->modulation);
